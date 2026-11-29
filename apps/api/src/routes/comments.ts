@@ -53,6 +53,10 @@ async function requireDeletePermission(
 export const commentRoutes: FastifyPluginAsync<
   Repositories & { sessionSecret: string }
 > = async (app, { bears, comments, users, sessionSecret }) => {
+  app.addHook('onRequest', async (_request, reply) => {
+    void reply.header('Cache-Control', 'private, no-store');
+  });
+
   app.get<{ Params: { id: string } }>(
     '/api/bears/:id/comments',
     {

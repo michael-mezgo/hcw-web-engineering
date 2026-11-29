@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { FastifyPluginAsync } from 'fastify';
 
 import { NotFoundError } from '../errors.js';
@@ -10,6 +12,27 @@ export const bearRoutes: FastifyPluginAsync<Repositories> = async (
   app,
   { bears }
 ) => {
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (reply.statusCode !== 200 || typeof payload !== 'string') {
+      return payload;
+    }
+
+    const tag = `"${createHash('sha256').update(payload).digest('hex')}"`;
+    void reply
+      .header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300')
+      .header('ETag', `W/${tag}`);
+
+    const condition = request.headers['if-none-match']?.trim();
+    // Compare quoted tags so the weak W/ prefix does not affect matching.
+    const tags: string[] = condition?.match(/"[^"]*"/g) ?? [];
+    if (condition === '*' || tags.includes(tag)) {
+      void reply.code(304);
+      return null;
+    }
+
+    return payload;
+  });
+
   app.get(
     '/api/bears',
     {
@@ -18,6 +41,7 @@ export const bearRoutes: FastifyPluginAsync<Repositories> = async (
         summary: 'List all bears, optionally filtered by name (?q=)',
         response: {
           200: { type: 'array', items: refs.bear },
+          304: { type: 'null', description: 'Not Modified' },
           400: refs.problem,
         },
       },
@@ -34,6 +58,7 @@ export const bearRoutes: FastifyPluginAsync<Repositories> = async (
         summary: 'Get one bear by its slug',
         response: {
           200: refs.bear,
+          304: { type: 'null', description: 'Not Modified' },
           400: refs.problem,
           404: refs.problem,
         },

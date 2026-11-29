@@ -23,6 +23,10 @@ export const authRoutes: FastifyPluginAsync<{
   secureCookie: boolean;
   sessionSecret: string;
 }> = async (app, { users, secureCookie, sessionSecret }) => {
+  app.addHook('onRequest', async (_request, reply) => {
+    void reply.header('Cache-Control', 'private, no-store');
+  });
+
   const cookieFlags =
     'Path=/; HttpOnly; SameSite=Lax' + (secureCookie ? '; Secure' : '');
 
@@ -73,7 +77,6 @@ export const authRoutes: FastifyPluginAsync<{
           '; ' +
           cookieFlags
       );
-      void reply.header('Cache-Control', 'no-store');
       return { id: user.id, email: user.email, role: user.role };
     }
   );
@@ -103,7 +106,6 @@ export const authRoutes: FastifyPluginAsync<{
       },
     },
     async (request, reply) => {
-      void reply.header('Cache-Control', 'no-store');
       return await requireSessionUser(
         users,
         request.headers.cookie,

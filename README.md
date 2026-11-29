@@ -747,7 +747,42 @@ Give `GET /api/bears` and `GET /api/bears/:id` a `Cache-Control` policy (for exa
 
 **Done:** a repeated request to `/api/bears` with `If-None-Match` returns 304; a data change produces a new ETag; authenticated responses are never stored by a shared cache.
 
+![CURL Example](./docs/curl-test-bears.png)
+
+Fig. 1: `curl -I` shows the ETag and Cache-Control headers; a second request with `If-None-Match` returns 304, after that a change (directly in the database) produces a new ETag.
+
+![CURL LoginExample](./docs/curl-login-no-cache.png)
+
+Fig. 2: `curl -I` shows `Cache-Control: private, no-store` for an authenticated request.
+
 **Theory question:** Freshness versus validation, private versus public caches, `no-store` versus `no-cache`, and what `Vary` is for. Map the client-side strategies from the PWA unit (cache first, network first, stale-while-revalidate) to server headers.
+
+> ##### Freshness vs. Validation
+> 
+> - **Freshness**: Solange ein Response jünger als `max-age` ist, darf der Cache ihn ohne Rückfrage an den Server ausliefern. Der Client bekommt die Daten sofort.
+> - **Validation**: Wenn ein Response älter als `max-age` ist, muss der Cache beim Server nachfragen, ob die Daten noch aktuell sind. Der Server kann mit 304 Not Modified antworten, dann liefert der Cache die alten Daten aus (ansonsten liefert er die neuen Daten mit dem Code 200).
+> 
+> Freshness ist schneller (kein Roundtrip), Validation ist sicherer (der Server kann die Daten jederzeit invalidieren).
+> 
+> Bei Freshness wird der Roundtip komplett eingespart, bei Validation werden nur weniger Daten übertragen (304 Not Modified).
+> 
+> ##### Private vs. Public Caches
+> Private Caches sind nur für einen einzelnen Nutzer gedacht (z.B. Browser-Cache) - `private` iim Header erlaubt nur diese Caches. Public Caches sind für mehrere Nutzer gedacht (z.B. Proxy-Server oder CDN). Hier möchte man ja nicht, dass ein Nutzer die Daten eines anderen Nutzers bekommt. `public` im Header erlaubt diese Caches.
+> 
+> ##### no-store vs. no-cache
+> - **no-store**: Der Cache darf die Daten nicht speichern. Jede Anfrage muss an den Server gehen.
+> - **no-cache**: Der Cache darf die Daten speichern, muss aber bei jeder Anfrage beim Server nachfragen, ob die Daten noch aktuell sind.
+> 
+> ##### Vary
+> `Vary` teilt dem Cache mit, auf welche Header er (zusätzlich zu URL und Query) achten muss, um die richtige Version der Daten auszuliefern. Beispiele: `Accept: Application/json` vs `Accept: text/csv`
+> 
+> ##### PWA Caching Strategies mapped to Server Headers
+> 
+> - **Cache Only**: `max-age=31536000, immutable` (1 Jahr) - Der Cache darf die Daten für ein Jahr ausliefern, ohne beim Server nachzufragen. Immutable bedeutet, dass die Daten sich nicht ändern werden.
+> - **Cache first**: `max-age=60` - Der Cache darf die Daten für 60 Sekunden ausliefern, danach muss er beim Server nachfragen.
+> - **Stale-while-revalidate**: `max-age=60, stale-while-revalidate=300` - Der Cache darf die Daten für 60 Sekunden ausliefern, danach muss er beim Server nachfragen. Wenn die Daten älter als 60 Sekunden sind, darf der Cache die alten Daten für weitere 300 Sekunden ausliefern, während er im Hintergrund die neuen Daten vom Server holt. (Bei unseren Bären so umgesetzt.)
+> **Network first, fall back to cache**: `no-cache` + ETag; `stale-if-error` for the fallback` - Der Cache darf die Daten nicht ausliefern, ohne beim Server nachzufragen. Wenn der Server nicht erreichbar ist, darf der Cache die alten Daten ausliefern.
+> - **Network only**: `no-store` - Der Cache darf die Daten nicht ausliefern, jede Anfrage muss an den Server gehen.
 
 #### Task 2: Server-side cache for the upstream
 
