@@ -4,14 +4,15 @@ import type { FastifyPluginAsync } from 'fastify';
 
 import { NotFoundError } from '../errors.js';
 import { refs } from '../openapi.js';
-import { BearId, BearsQuerySchema } from '../schemas/bear.js';
-import type { Repositories } from '../repositories/types.js';
+import { type Bear, BearId, BearsQuerySchema } from '../schemas/bear.js';
+import type { BearRepository } from '../repositories/types.js';
+import type { Cache } from '../services/cache.js';
 import { parseOrThrow } from '../validate.js';
 
-export const bearRoutes: FastifyPluginAsync<Repositories> = async (
-  app,
-  { bears }
-) => {
+export const bearRoutes: FastifyPluginAsync<{
+  bears: BearRepository;
+  bearListCache: Cache<Bear[]>;
+}> = async (app, { bears, bearListCache }) => {
   app.addHook('onSend', async (request, reply, payload) => {
     if (reply.statusCode !== 200 || typeof payload !== 'string') {
       return payload;
@@ -46,8 +47,13 @@ export const bearRoutes: FastifyPluginAsync<Repositories> = async (
         },
       },
     },
-    async (request) =>
-      await bears.list(parseOrThrow(BearsQuerySchema, request.query).q)
+    async (request) => {
+      const { q } = parseOrThrow(BearsQuerySchema, request.query);
+      return await bearListCache.get(
+        JSON.stringify(q ?? null),
+        async () => await bears.list(q)
+      );
+    }
   );
 
   app.get<{ Params: { id: string } }>(

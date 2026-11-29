@@ -1,8 +1,15 @@
 import { z } from 'zod';
 
 import { UpstreamError, UpstreamTimeoutError } from '../errors.js';
+import { Cache } from '../services/cache.js';
 
 const UPSTREAM_TIMEOUT_MS = 5000;
+const wikitextCache = new Cache<string>(5 * 60_000, 100);
+const imageCache = new Cache<string | null>(5 * 60_000, 100);
+
+export const wikipediaCacheMetrics = (): ReturnType<
+  typeof wikitextCache.metrics
+> => wikitextCache.metrics();
 
 export interface WikipediaOptions {
   baseUrl: string;
@@ -40,15 +47,20 @@ export async function fetchBearWikitext(
   url.searchParams.set('section', '3');
   url.searchParams.set('format', 'json');
 
-  const result = WikiParseResponse.safeParse(
-    await fetchWikipediaJson(url, options.userAgent)
+  return await wikitextCache.get(
+    JSON.stringify([url.href, options.userAgent]),
+    async () => {
+      const result = WikiParseResponse.safeParse(
+        await fetchWikipediaJson(url, options.userAgent)
+      );
+
+      if (!result.success) {
+        throw new UpstreamError('Wikipedia returned an unexpected response');
+      }
+
+      return result.data.parse.wikitext['*'];
+    }
   );
-
-  if (!result.success) {
-    throw new UpstreamError('Wikipedia returned an unexpected response');
-  }
-
-  return result.data.parse.wikitext['*'];
 }
 
 export async function fetchImageUrl(
@@ -63,17 +75,24 @@ export async function fetchImageUrl(
   url.searchParams.set('iiprop', 'url');
   url.searchParams.set('format', 'json');
 
-  const result = WikiImageResponse.safeParse(
-    await fetchWikipediaJson(url, options.userAgent)
+  return await imageCache.get(
+    JSON.stringify([url.href, options.userAgent]),
+    async () => {
+      const result = WikiImageResponse.safeParse(
+        await fetchWikipediaJson(url, options.userAgent)
+      );
+
+      if (!result.success) {
+        throw new UpstreamError(
+          'Wikipedia returned an unexpected image response'
+        );
+      }
+
+      const page = Object.values(result.data.query.pages)[0];
+
+      return page?.imageinfo?.[0]?.url ?? null;
+    }
   );
-
-  if (!result.success) {
-    throw new UpstreamError('Wikipedia returned an unexpected image response');
-  }
-
-  const page = Object.values(result.data.query.pages)[0];
-
-  return page?.imageinfo?.[0]?.url ?? null;
 }
 
 function createWikipediaUrl(baseUrl: string): URL {

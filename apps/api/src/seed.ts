@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
 import { bears } from './schema.js';
+import { BEARS_CHANGED } from './services/bear-changes.js';
 import { fetchBears } from './upstream/wikipedia-bears.js';
 
 let config: ReturnType<typeof loadConfig>;
@@ -24,20 +25,23 @@ try {
     userAgent: config.USER_AGENT,
   });
 
-  await drizzle(pool)
-    .insert(bears)
-    .values(fetched)
-    .onConflictDoUpdate({
-      target: bears.id,
-      // "excluded" is the row that was rejected by the conflict, i.e. the new data.
-      set: {
-        name: sql`excluded.name`,
-        binomial: sql`excluded.binomial`,
-        imageUrl: sql`excluded.image_url`,
-        range: sql`excluded.range`,
-        fetchedAt: sql`now()`,
-      },
-    });
+  await drizzle(pool).transaction(async (tx) => {
+    await tx
+      .insert(bears)
+      .values(fetched)
+      .onConflictDoUpdate({
+        target: bears.id,
+        // "excluded" is the row that was rejected by the conflict, i.e. the new data.
+        set: {
+          name: sql`excluded.name`,
+          binomial: sql`excluded.binomial`,
+          imageUrl: sql`excluded.image_url`,
+          range: sql`excluded.range`,
+          fetchedAt: sql`now()`,
+        },
+      });
+    await tx.execute(sql`select pg_notify(${BEARS_CHANGED}, '')`);
+  });
 
   console.log(`Seeded ${fetched.length} bears.`);
 } catch (err) {

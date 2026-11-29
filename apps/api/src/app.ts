@@ -18,13 +18,16 @@ import { authRoutes } from './routes/auth.js';
 import { bearRoutes } from './routes/bears.js';
 import type { Repositories } from './repositories/types.js';
 import { commentRoutes } from './routes/comments.js';
+import type { Bear } from './schemas/bear.js';
 import { CommentId } from './schemas/comment.js';
+import { Cache } from './services/cache.js';
 import { createReportService } from './services/reports.js';
 import { parseOrThrow } from './validate.js';
 
 export async function buildApp(
   config: Config,
-  repositories: Repositories
+  repositories: Repositories,
+  bearListCache = new Cache<Bear[]>(60_000, 100)
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: true,
@@ -127,7 +130,12 @@ export async function buildApp(
     secureCookie: config.NODE_ENV === 'production',
     sessionSecret: config.SESSION_SECRET,
   });
-  await app.register(bearRoutes, repositories);
+  app.get('/metrics', { schema: { hide: true } }, async (_request, reply) => {
+    void reply.header('Cache-Control', 'no-store');
+    return { bearList: bearListCache.metrics() };
+  });
+
+  await app.register(bearRoutes, { bears: repositories.bears, bearListCache });
   await app.register(commentRoutes, {
     ...repositories,
     sessionSecret: config.SESSION_SECRET,
