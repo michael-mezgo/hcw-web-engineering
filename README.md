@@ -790,7 +790,39 @@ Put an in-process cache (TTL and maximum size, for example `lru-cache`) in front
 
 **Done:** the README shows requests per second and p99 latency before and after; a counter proves one upstream call for 50 parallel cold requests; `/metrics` shows hits and misses.
 
+**Messung mit autocannon**
+
+```bash
+PORT=53007 node --env-file=".env" apps/api/dist/server.js
+```
+
+`npx --yes autocannon@9.0.0 --warmup [ -c 50 -d 2 ] -c 50 -d 10 http://127.0.0.1:53007/api/bears` gegen dieselbe lokale PostgreSQL-Datenbank mit acht Testeinträgen. Beide Läufe hatten zwei Sekunden Aufwärmzeit und keine HTTP-Fehler oder Timeouts.
+
+| Stand | Requests/s (Durchschnitt) | p99-Latenz |
+| --- | ---: | ---: |
+| Vorher | 14129,82 | 5 ms |
+| Nachher | 39044,37 | 2 ms |
+
+![Autocannon Ergebnis](./docs/autocannon-results.png)
+
+```bash
+PORT=53007 node --env-file=".env" apps/api/dist/server.js
+npx --yes autocannon@9.0.0 -c 50 -a 50 http://127.0.0.1:53007/api/bears
+curl -s http://127.0.0.1:53007/metrics
+```
+
+**Ausgabe:**
+{"bearList":{"hits":0,"misses":50,"coalesced":49,"loads":1}}
+
+`GET /metrics` liefert unter `bearList` die Zähler `hits`, `misses`, `coalesced` und `loads`. Nach 50 parallelen HTTP-Anfragen an die kalte API standen die Zähler auf 0 Hits, 50 Misses, 49 zusammengefassten Anfragen und genau einer Datenbankabfrage.
+
 **Theory question:** Cache-aside versus read-through, TTL versus event-based invalidation, and the cache stampede problem. When would you move the cache to Redis, and what changes for cache keys and invalidation with several API instances?
+
+> Beim Cache-aside prüft der Anwendungscode den Cache und lädt fehlende Daten selbst. Beim Read-through übernimmt die Cache-Schicht das Laden. Die Bärenliste hat eine TTL von 60 Sekunden und maximal 100 Einträge. Wikipedia-Wikitext und Bild-URLs haben je fünf Minuten TTL und maximal 100 Einträge.
+>
+> Die TTL begrenzt, wie lange ein Eintrag gültig bleibt. Nach einem erfolgreichen Seed meldet PostgreSQL die Änderung per `NOTIFY`, und die API leert sofort alle Listenvarianten. Ein Refresh, der Bären schreibt, kann dieselbe Meldung in seiner Transaktion senden. Request Coalescing verhindert einen Cache Stampede, indem gleichzeitige Misses für denselben Schlüssel auf einen gemeinsamen Ladevorgang warten.
+>
+> Bei mehreren API-Instanzen lohnt sich Redis, wenn ein gemeinsamer Cache die Datenbank oder Wikipedia spürbar entlastet. Die Schlüssel müssen über alle Instanzen hinweg gleich aufgebaut sein und zum Beispiel den Suchfilter enthalten. Eine Änderung muss alle betroffenen Schlüssel invalidieren. Sollen auch über mehrere Instanzen hinweg gleichzeitige Misses zusammengefasst werden, braucht es eine gemeinsame Koordination, etwa einen Redis-Lock pro Schlüssel.
 
 #### Task 3: Live comments with Server-Sent Events
 
