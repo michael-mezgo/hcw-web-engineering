@@ -1,8 +1,13 @@
-import { useEffect, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import type { User } from '../layout/SessionControls';
 import { errorMessage } from '../../api-error';
-import { createComment, deleteComment, loadComments } from './api';
+import {
+  createComment,
+  deleteComment,
+  loadComments,
+  subscribeToCommentChanges,
+} from './api';
 import CommentForm from './CommentForm';
 import CommentList from './CommentList';
 import type { Comment } from './types';
@@ -17,20 +22,72 @@ export default function CommentSection({
   const user = useOutletContext<User | null>();
   const [isOpen, setIsOpen] = useState(false);
   const [comments, setComments] = useState<Comment[]>([]);
+  const [liveComments, setLiveComments] = useState<Comment[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [pageCount, setPageCount] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const connectedAt = useRef<string | null>(null);
+  const restoreSince = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
+    return subscribeToCommentChanges(bearId, {
+      created: (comment) => {
+        setLiveComments((current) => [
+          ...current.filter(({ id }) => id !== comment.id),
+          comment,
+        ]);
+        if (restoreSince.current !== null) setRevision((value) => value + 1);
+      },
+      deleted: (commentId) => {
+        setLiveComments((current) =>
+          current.filter(({ id }) => id !== commentId)
+        );
+        setComments((current) => current.filter(({ id }) => id !== commentId));
+        setRevision((value) => value + 1);
+      },
+      reset: (serverTime) => {
+        restoreSince.current = connectedAt.current;
+        connectedAt.current ??= serverTime;
+        setRevision((value) => value + 1);
+      },
+    });
+  }, [bearId, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const controller = new AbortController();
 
     const load = async (): Promise<void> => {
-      setIsLoading(true);
       try {
-        const loaded = await loadComments(bearId, controller.signal);
+        const since = restoreSince.current;
+        const items: Comment[] = [];
+        const missed: Comment[] = [];
+        let cursor: string | null = null;
+        let visibleCursor: string | null = null;
+        for (let index = 0; ; index++) {
+          const page = await loadComments(bearId, controller.signal, cursor);
+          cursor = page.nextCursor;
+          if (index < pageCount) {
+            items.push(...page.items);
+            visibleCursor = cursor;
+          } else if (since !== null) {
+            missed.push(
+              ...page.items.filter(({ createdAt }) => createdAt >= since)
+            );
+          }
+          if (cursor === null || (since === null && index + 1 === pageCount))
+            break;
+        }
         if (controller.signal.aborted) return;
-        setComments(loaded.items);
-        setNextCursor(loaded.nextCursor);
+        if (since !== null) {
+          setLiveComments(missed);
+          restoreSince.current = null;
+        }
+        setComments(items);
+        setNextCursor(visibleCursor);
         setError(null);
       } catch (loadError) {
         if (controller.signal.aborted) return;
@@ -48,14 +105,16 @@ export default function CommentSection({
     return () => {
       controller.abort();
     };
-  }, [bearId]);
+  }, [bearId, isOpen, pageCount, revision]);
 
   // Resolves to true if the comment was saved, so the form knows to reset.
   const addComment = async (author: string, text: string): Promise<boolean> => {
     try {
       const created = await createComment(bearId, author, text);
-      // With more pages left it would be loaded again later (duplicate).
-      if (nextCursor === null) setComments((prev) => [...prev, created]);
+      setLiveComments((current) => [
+        ...current.filter(({ id }) => id !== created.id),
+        created,
+      ]);
       setError(null);
       return true;
     } catch (createError) {
@@ -70,28 +129,13 @@ export default function CommentSection({
     }
   };
 
-  const loadMore = async (): Promise<void> => {
-    try {
-      const page = await loadComments(
-        bearId,
-        new AbortController().signal,
-        nextCursor
-      );
-      setComments((prev) => [...prev, ...page.items]);
-      setNextCursor(page.nextCursor);
-      setError(null);
-    } catch (loadError) {
-      console.error('Failed to load more comments:', loadError);
-      setError(
-        errorMessage(loadError, 'We could not load more comments right now.')
-      );
-    }
-  };
-
   const removeComment = async (commentId: string): Promise<void> => {
     try {
       await deleteComment(commentId);
-      setComments((prev) => prev.filter((comment) => comment.id !== commentId));
+      setLiveComments((current) =>
+        current.filter(({ id }) => id !== commentId)
+      );
+      setComments((current) => current.filter(({ id }) => id !== commentId));
       setError(null);
     } catch (deleteError) {
       console.error('Failed to delete comment:', deleteError);
@@ -103,6 +147,11 @@ export default function CommentSection({
       );
     }
   };
+
+  const visibleComments = new Map(
+    comments.map((comment) => [comment.id, comment])
+  );
+  for (const comment of liveComments) visibleComments.set(comment.id, comment);
 
   return (
     <section className="comments">
@@ -137,7 +186,10 @@ export default function CommentSection({
             <p role="status">Loading comments…</p>
           ) : (
             <CommentList
-              comments={comments}
+              comments={[...visibleComments.values()].sort((a, b) => {
+                const byDate = a.createdAt.localeCompare(b.createdAt);
+                return byDate === 0 ? a.id.localeCompare(b.id) : byDate;
+              })}
               user={user}
               onDelete={(commentId) => {
                 void removeComment(commentId);
@@ -148,7 +200,7 @@ export default function CommentSection({
             <button
               type="button"
               onClick={() => {
-                void loadMore();
+                setPageCount((value) => value + 1);
               }}
             >
               Load more comments

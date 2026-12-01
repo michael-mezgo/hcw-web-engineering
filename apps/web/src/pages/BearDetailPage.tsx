@@ -53,7 +53,7 @@ export default function BearDetailPage(): JSX.Element {
         <p>
           <b>Range:</b> {bear.range}
         </p>
-        <CommentSection bearId={bear.id} />
+        <CommentSection key={bear.id} bearId={bear.id} />
         <Link to="/">Back to all bears</Link>
       </article>
     </main>

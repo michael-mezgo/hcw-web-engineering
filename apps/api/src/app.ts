@@ -42,7 +42,7 @@ export async function buildApp(
     credentials: true,
     strictPreflight: true,
     methods: ['GET', 'POST', 'DELETE'],
-    allowedHeaders: ['content-type', 'x-request-id'],
+    allowedHeaders: ['content-type', 'x-request-id', 'last-event-id'],
     exposedHeaders: ['x-request-id', 'location', 'retry-after'],
     maxAge: 600,
   });
@@ -136,8 +136,13 @@ export async function buildApp(
   });
 
   await app.register(bearRoutes, { bears: repositories.bears, bearListCache });
+  const commentStreamShutdown = new AbortController();
+  app.addHook('preClose', async () => {
+    commentStreamShutdown.abort();
+  });
   await app.register(commentRoutes, {
     ...repositories,
+    streamShutdown: commentStreamShutdown.signal,
     sessionSecret: config.SESSION_SECRET,
   });
 

@@ -4,6 +4,7 @@ import { HttpError, NotFoundError } from '../errors.js';
 import { createCommentBody, refs } from '../openapi.js';
 import { BearId } from '../schemas/bear.js';
 import {
+  type Comment,
   CommentId,
   CommentsQuerySchema,
   CreateCommentSchema,
@@ -14,6 +15,7 @@ import type {
   Repositories,
 } from '../repositories/types.js';
 import type { AuthUser } from '../schemas/auth.js';
+import { createCommentEventBus } from '../services/comment-events.js';
 import { createReportService } from '../services/reports.js';
 import { requireSessionUser } from '../services/session.js';
 import { parseOrThrow } from '../validate.js';
@@ -35,7 +37,7 @@ async function requireDeletePermission(
   comments: CommentRepository,
   commentId: string,
   user: AuthUser
-): Promise<void> {
+): Promise<Comment> {
   const comment = await comments.findById(commentId);
   if (comment === undefined) {
     throw new NotFoundError('Comment');
@@ -48,11 +50,15 @@ async function requireDeletePermission(
       'You may only delete your own comments.'
     );
   }
+
+  return comment;
 }
 
 export const commentRoutes: FastifyPluginAsync<
-  Repositories & { sessionSecret: string }
-> = async (app, { bears, comments, users, sessionSecret }) => {
+  Repositories & { sessionSecret: string; streamShutdown: AbortSignal }
+> = async (app, { bears, comments, users, sessionSecret, streamShutdown }) => {
+  const events = createCommentEventBus();
+
   app.addHook('onRequest', async (_request, reply) => {
     void reply.header('Cache-Control', 'private, no-store');
   });
@@ -81,6 +87,66 @@ export const commentRoutes: FastifyPluginAsync<
         await requireBear(bears, request.params.id),
         { limit, after: cursor }
       );
+    }
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/api/bears/:id/comments/stream',
+    {
+      exposeHeadRoute: false,
+      schema: {
+        tags: ['comments'],
+        summary: 'Stream changes to the comments of a bear',
+        description:
+          'Resume with Last-Event-ID. A comments.reset event requests a fresh comment list.',
+        response: {
+          200: {
+            content: { 'text/event-stream': { schema: { type: 'string' } } },
+          },
+          400: refs.problem,
+          404: refs.problem,
+        },
+      },
+    },
+    async (request, reply) => {
+      const bearId = await requireBear(bears, request.params.id);
+      if (streamShutdown.aborted || reply.raw.destroyed) {
+        return await reply.code(503).send();
+      }
+
+      void reply
+        .type('text/event-stream; charset=utf-8')
+        .header('Cache-Control', 'private, no-store, no-transform')
+        .header('X-Accel-Buffering', 'no')
+        .hijack();
+      const response = reply.raw;
+      for (const [name, value] of Object.entries(reply.getHeaders())) {
+        if (value !== undefined) response.setHeader(name, value);
+      }
+      response.flushHeaders();
+
+      const send = (frame: string): void => {
+        // Drop a stalled connection instead of accumulating an unbounded queue.
+        if (!response.destroyed && !response.write(frame)) response.destroy();
+      };
+      const header = request.headers['last-event-id'];
+      const unsubscribe = events.subscribe(
+        bearId,
+        typeof header === 'string' ? header : undefined,
+        send
+      );
+      const heartbeat = setInterval(() => {
+        send(': heartbeat\n\n');
+      }, 15_000);
+      const disconnect = (): void => {
+        response.destroy();
+      };
+      streamShutdown.addEventListener('abort', disconnect, { once: true });
+      response.once('close', () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+        streamShutdown.removeEventListener('abort', disconnect);
+      });
     }
   );
 
@@ -115,6 +181,11 @@ export const commentRoutes: FastifyPluginAsync<
         body,
         user.id
       );
+
+      events.publish(comment.bearId, {
+        type: 'comment.created',
+        data: comment,
+      });
 
       return await reply
         .code(201)
@@ -171,10 +242,15 @@ export const commentRoutes: FastifyPluginAsync<
         '/commentId'
       );
 
-      await requireDeletePermission(comments, commentId, user);
+      const comment = await requireDeletePermission(comments, commentId, user);
       if (!(await comments.delete(commentId))) {
         throw new NotFoundError('Comment');
       }
+
+      events.publish(comment.bearId, {
+        type: 'comment.deleted',
+        data: { commentId: comment.id },
+      });
 
       return await reply.code(204).send();
     }

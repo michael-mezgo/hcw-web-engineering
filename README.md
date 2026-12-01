@@ -832,6 +832,12 @@ Add `GET /api/bears/:id/comments/stream` (`text/event-stream`) that pushes `comm
 
 **Theory question:** Compare polling, long polling, SSE and WebSockets and justify SSE for this case. What does ordering per entity mean, how does the server deal with a slow consumer (backpressure), and why does the in-process bus stop working with two API instances?
 
+> Beim Polling fragt der Client regelmäßig nach, auch wenn sich nichts geändert hat. Beim Long Polling wartet der Server mit seiner Antwort bis zu einer Änderung oder einem Timeout. Danach öffnet der Client eine neue Anfrage. SSE hält eine HTTP-Antwort für mehrere Serverereignisse offen. `EventSource` stellt die Verbindung automatisch wieder her. WebSockets bieten einen bidirektionalen Kanal. Hier reichen HTTP-Anfragen zum Schreiben und SSE für Änderungen vom Server.
+>
+> Die Ereignis-IDs steigen in der Reihenfolge, in der die API Änderungen veröffentlicht. Jeder Stream liefert nur Ereignisse seines Bären und spielt sie in derselben Reihenfolge nach. Meldet der HTTP-Schreibpuffer Rückstau, beendet die API den Stream. Der Browser verbindet sich erneut und verwendet seine letzte empfangene ID.
+>
+> Bei zwei API-Instanzen bleiben Ereignisse und Puffer jeweils im lokalen Prozess. Schreibt Instanz A einen Kommentar, erfährt ein mit Instanz B verbundener Browser davon erst durch einen erneuten Abruf. Für instanzübergreifende Live-Zustellung und Replay wäre ein gemeinsamer, dauerhafter Ereignisstrom nötig, etwa ein transaktional geschriebener PostgreSQL-Outbox-Log mit einem Relay.
+
 #### Task 4: Background jobs with a PostgreSQL queue
 
 Create a `jobs` table (id, type, payload, status, attempts, run_at, locked_at, last_error) and a worker process (`npm run worker`, also a Compose service) that claims jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, runs a handler, retries with exponential backoff and moves a job to `dead` after three failures. Use it for at least one real case: for example a moderation job that hides comments containing words from a block list, or a nightly refresh of the bear data from Wikipedia.

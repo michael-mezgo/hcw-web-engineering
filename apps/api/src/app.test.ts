@@ -137,6 +137,93 @@ describe('comments', () => {
       .join('; ');
   });
 
+  it('streams comment changes per bear and replays missed events in order', async () => {
+    const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+    const streamUrl = `${baseUrl}/api/bears/u-arctos/comments/stream`;
+    const signal = AbortSignal.timeout(4000);
+
+    const connect = async (
+      lastEventId?: string
+    ): Promise<{
+      close: () => Promise<void>;
+      read: () => Promise<string>;
+    }> => {
+      const response = await fetch(streamUrl, {
+        headers: {
+          Connection: 'close',
+          ...(lastEventId === undefined
+            ? {}
+            : { 'Last-Event-ID': lastEventId }),
+        },
+        signal,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain(
+        'text/event-stream'
+      );
+      expect(response.headers.get('x-accel-buffering')).toBe('no');
+      if (response.body === null) throw new Error('Missing stream body');
+      const reader = response.body
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      let buffer = '';
+
+      return {
+        close: async () => {
+          await reader.cancel();
+        },
+        read: async () => {
+          while (!buffer.includes('\n\n')) {
+            const { value, done } = await reader.read();
+            if (done) throw new Error('Comment stream ended');
+            buffer += value;
+          }
+          const end = buffer.indexOf('\n\n');
+          const message = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          return message;
+        },
+      };
+    };
+
+    const live = await connect();
+    expect(await live.read()).toContain('event: comments.reset');
+    await postComment('u-maritimus', { author: 'Bob', text: 'Other bear' });
+    const first = (
+      await postComment('u-arctos', { author: 'Bob', text: 'First' })
+    ).json<Comment>();
+    const created = await live.read();
+    expect(created).toContain('event: comment.created');
+    expect(created).toContain(first.id);
+    const lastEventId = /^id: (.+)$/m.exec(created)?.[1];
+    expect(lastEventId).toBeDefined();
+    await live.close();
+
+    const second = (
+      await postComment('u-arctos', { author: 'Bob', text: 'Second' })
+    ).json<Comment>();
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/comments/${first.id}`,
+      headers: { cookie: authorCookie },
+    });
+    expect(deleted.statusCode).toBe(204);
+
+    const resumed = await connect(lastEventId);
+    expect(await resumed.read()).toBe(': connected');
+    const replayed = await resumed.read();
+    expect(replayed).toContain('event: comment.created');
+    expect(replayed).toContain(second.id);
+    expect(await resumed.read()).toContain(
+      `event: comment.deleted\ndata: {"commentId":"${first.id}"}`
+    );
+    await resumed.close();
+
+    const restarted = await connect(`${randomUUID()}:3`);
+    expect(await restarted.read()).toContain('event: comments.reset');
+    // The test teardown closes Fastify while this stream is open.
+  });
+
   it('creates a comment (201) and lists it for its bear only', async () => {
     const created = await postComment('u-arctos', {
       author: 'Bob',
