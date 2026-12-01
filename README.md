@@ -846,6 +846,12 @@ Create a `jobs` table (id, type, payload, status, attempts, run_at, locked_at, l
 
 **Theory question:** Why not do the work in the request? Explain at-least-once versus at-most-once delivery, why `SKIP LOCKED` is needed, what a visibility timeout is, and when you would switch to a broker such as Redis with BullMQ or RabbitMQ.
 
+> API und Worker speichern und verarbeiten Moderationsjobs über PostgreSQL. Die API schreibt den Kommentar und den Job in derselben Transaktion und antwortet, sobald diese abgeschlossen ist. Der Worker setzt `hidden_at`, wenn der Kommentar eines der gesperrten Wörter `spam` oder `scam` enthält. Die Kommentarliste lässt ausgeblendete Einträge aus. Nach den ersten beiden Fehlern wartet der Worker mindestens eine bzw. zwei Sekunden. Nach dem dritten Fehler erhält der Job den Status `dead`.
+>
+> Die Hintergrundverarbeitung hält die HTTP-Antwort kurz und erlaubt Wiederholungen unabhängig von der Anfrage. Bei At-least-once kann ein Job nach einem Abbruch erneut ausgeführt werden. At-most-once erlaubt höchstens eine Ausführung, wodurch ein Job bei einem Absturz verloren gehen kann. `FOR UPDATE SKIP LOCKED` lässt parallele Worker bereits gesperrte Jobs überspringen, sodass sie verschiedene Jobs übernehmen können.
+>
+> Der Visibility Timeout beträgt 30 Sekunden ab `locked_at`. Stirbt ein Worker vor dem Abschluss, kann ein anderer Worker den Job nach Ablauf dieser Frist übernehmen. Während der Verarbeitung schützt eine PostgreSQL-Zeilensperre auch länger laufende Jobs. Redis mit BullMQ oder RabbitMQ wäre sinnvoll, wenn das Abfragen der Queue die Anwendungsdatenbank messbar belastet oder ein eigener Broker für viele unabhängige Produzenten und Konsumenten gebraucht wird.
+
 #### Task 5: Idempotency end to end
 
 Support an `Idempotency-Key` header on `POST /api/bears/:id/comments`: store key, request fingerprint and response per user; a replay with the same key returns the stored 201, a replay with a different body returns 422, and concurrent duplicates lead to exactly one comment. Make your job handlers idempotent as well: running the same job twice has no additional effect.

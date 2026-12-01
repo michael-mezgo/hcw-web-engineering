@@ -34,6 +34,18 @@ services:
       db:
         condition: service_healthy
 
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ['node', 'apps/api/dist/worker.js']
+    environment:
+      DATABASE_URL: postgres://bears:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/bears
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build:
       context: .

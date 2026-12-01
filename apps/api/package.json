@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/server.js",
+    "worker": "node --env-file-if-exists=../../.env dist/worker.js",
     "db:migrate": "tsx --env-file-if-exists=../../.env src/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=../../.env src/seed.ts",
     "db:seed:moderator": "tsx --env-file-if-exists=../../.env src/seed-moderator.ts",

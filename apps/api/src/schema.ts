@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -57,7 +58,7 @@ export const comments = pgTable(
       .notNull()
       .defaultNow(),
     reportCount: integer('report_count').notNull().default(0),
-    // null = visible, set when the comment reaches 3 reports
+    // null = visible, set by moderation or when the comment reaches 3 reports
     hiddenAt: timestamp('hidden_at', { withTimezone: true, precision: 3 }),
   },
   // Cursor pagination: WHERE bear_id = ? AND (created_at, id) > (?, ?) ORDER BY created_at, id
@@ -69,3 +70,14 @@ export const comments = pgTable(
     ),
   ]
 );
+
+export const jobs = pgTable('jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  type: text('type').notNull(),
+  payload: jsonb('payload').notNull(),
+  status: text('status').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  runAt: timestamp('run_at', { withTimezone: true }).notNull().defaultNow(),
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+  lastError: text('last_error'),
+});

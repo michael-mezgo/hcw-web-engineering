@@ -33,7 +33,9 @@ export const createMemoryCommentRepository = (): CommentRepository => {
   return {
     listByBear: async (bearId, { limit, after }) => {
       const rows = [...comments.values()]
-        .filter((comment) => comment.bearId === bearId)
+        .filter(
+          (comment) => comment.bearId === bearId && comment.hiddenAt === null
+        )
         .sort((a, b) => key(a).localeCompare(key(b)))
         .filter((comment) => after === undefined || key(comment) > key(after))
         .slice(0, limit + 1);

@@ -12,6 +12,7 @@
     "lint:fix": "npm run lint:fix --workspaces --if-present",
     "format": "npm run format --workspaces --if-present",
     "format:check": "npm run format:check --workspaces --if-present",
+    "worker": "npm run worker -w apps/api",
     "preview": "npm run preview -w apps/web",
     "test": "echo \"Error: no test specified\" && exit 1",
     "prepare": "husky"

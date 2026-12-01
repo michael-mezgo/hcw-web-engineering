@@ -43,6 +43,13 @@
       "when": 1795638888442,
       "tag": "0005_add_comment_author",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796135916442,
+      "tag": "0006_add_jobs",
+      "breakpoints": true
     }
   ]
 }

@@ -1,8 +1,18 @@
-import { and, asc, eq, getTableColumns, gt, ilike, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  gt,
+  ilike,
+  isNull,
+  sql,
+} from 'drizzle-orm';
 
 import type { Database } from '../db.js';
-import { bears, comments, sessions, users } from '../schema.js';
+import { bears, comments, jobs, sessions, users } from '../schema.js';
 import { type Comment, toCommentPage } from '../schemas/comment.js';
+import { MODERATE_COMMENT_JOB } from '../services/jobs.js';
 import type {
   BearRepository,
   CommentRepository,
@@ -48,6 +58,7 @@ export const createDrizzleCommentRepository = (
       .where(
         and(
           eq(comments.bearId, bearId),
+          isNull(comments.hiddenAt),
           after !== undefined
             ? sql`(${comments.createdAt}, ${comments.id}) > (${after.createdAt}::timestamptz, ${after.id}::uuid)`
             : undefined
@@ -59,14 +70,20 @@ export const createDrizzleCommentRepository = (
     return toCommentPage(rows.map(toComment), limit);
   },
 
-  create: async (bearId, input, authorId) => {
-    const [row] = await db
-      .insert(comments)
-      .values({ bearId, ...input, authorId })
-      .returning();
+  create: async (bearId, input, authorId) =>
+    await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(comments)
+        .values({ bearId, ...input, authorId })
+        .returning();
 
-    return toComment(row);
-  },
+      await tx.insert(jobs).values({
+        type: MODERATE_COMMENT_JOB,
+        payload: { commentId: row.id },
+      });
+
+      return toComment(row);
+    }),
 
   findById: async (id) => {
     const [row] = await db.select().from(comments).where(eq(comments.id, id));
