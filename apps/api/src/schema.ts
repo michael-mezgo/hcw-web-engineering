@@ -3,10 +3,13 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core';
+
+import type { CreatedCommentResponse } from './repositories/types.js';
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -81,3 +84,16 @@ export const jobs = pgTable('jobs', {
   lockedAt: timestamp('locked_at', { withTimezone: true }),
   lastError: text('last_error'),
 });
+
+export const commentRequests = pgTable(
+  'comment_requests',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    response: jsonb('response').$type<CreatedCommentResponse>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.key] })]
+);

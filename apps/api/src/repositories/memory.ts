@@ -2,9 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import type { Bear } from '../schemas/bear.js';
 import { type Comment, toCommentPage } from '../schemas/comment.js';
+import {
+  createdCommentResponse,
+  replayComment,
+} from '../services/comment-idempotency.js';
 import type {
   BearRepository,
   CommentRepository,
+  CreatedCommentResponse,
   HealthCheck,
 } from './types.js';
 
@@ -29,6 +34,10 @@ const key = ({ createdAt, id }: { createdAt: string; id: string }): string =>
 
 export const createMemoryCommentRepository = (): CommentRepository => {
   const comments = new Map<string, Comment>();
+  const requests = new Map<
+    string,
+    { fingerprint: string; response: CreatedCommentResponse }
+  >();
 
   return {
     listByBear: async (bearId, { limit, after }) => {
@@ -43,7 +52,22 @@ export const createMemoryCommentRepository = (): CommentRepository => {
       return toCommentPage(rows, limit);
     },
 
-    create: async (bearId, input, authorId) => {
+    findReplay: async (authorId, request) =>
+      replayComment(
+        requests.get(JSON.stringify([authorId, request.key])),
+        request.fingerprint
+      ),
+
+    create: async (bearId, input, authorId, request) => {
+      const scope = JSON.stringify([authorId, request?.key]);
+      if (request !== undefined) {
+        const response = replayComment(
+          requests.get(scope),
+          request.fingerprint
+        );
+        if (response !== undefined) return { response, created: false };
+      }
+
       const comment: Comment = {
         id: randomUUID(),
         bearId,
@@ -55,8 +79,15 @@ export const createMemoryCommentRepository = (): CommentRepository => {
       };
 
       comments.set(comment.id, comment);
+      const response = createdCommentResponse(comment);
+      if (request !== undefined) {
+        requests.set(scope, {
+          fingerprint: request.fingerprint,
+          response,
+        });
+      }
 
-      return comment;
+      return { response, created: true };
     },
 
     findById: async (id) => comments.get(id),

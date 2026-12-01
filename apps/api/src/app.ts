@@ -42,7 +42,12 @@ export async function buildApp(
     credentials: true,
     strictPreflight: true,
     methods: ['GET', 'POST', 'DELETE'],
-    allowedHeaders: ['content-type', 'x-request-id', 'last-event-id'],
+    allowedHeaders: [
+      'content-type',
+      'x-request-id',
+      'last-event-id',
+      'idempotency-key',
+    ],
     exposedHeaders: ['x-request-id', 'location', 'retry-after'],
     maxAge: 600,
   });

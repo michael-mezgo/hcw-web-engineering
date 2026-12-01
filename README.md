@@ -858,7 +858,18 @@ Support an `Idempotency-Key` header on `POST /api/bears/:id/comments`: store key
 
 **Done:** a script sends the same POST 20 times concurrently with one key, exactly one comment exists and all 20 responses are identical; re-running a completed job changes nothing.
 
+Das Skript benötigt eine migrierte, befüllte lokale Datenbank und laufende API- und Worker-Prozesse. Es legt einen eigenen Benutzer und einen Kommentar an und vergleicht Status, `Location` und Antwortbody aller 20 Anfragen. Anschließend führt es den Handler des abgeschlossenen Moderationsjobs erneut aus und prüft, ob der gespeicherte Kommentar unverändert bleibt.
+
+```bash
+npm run build -w apps/api
+node --env-file=.env apps/api/scripts/check-comment-idempotency.mjs
+```
+
 **Theory question:** Why is exactly-once delivery impossible end to end, and how do idempotent operations give the same guarantee in practice? Connect this to the idempotent HTTP methods from Playground 4 and to the retries in Task 4.
+
+> Nach einem Timeout kann der Absender nicht unterscheiden, ob die Anfrage verloren ging oder der Empfänger sie ausgeführt hat und nur die Antwort verloren ging. Ein Retry kann deshalb dieselbe Anfrage mehrfach zustellen. Mit einem Idempotenzschlüssel speichert die API den Kommentar, den Moderationsjob und die Antwort gemeinsam in einer Transaktion. Wiederholungen mit identischem Fingerabdruck erhalten die gespeicherte `201`-Antwort und haben insgesamt die Wirkung einer einzigen Ausführung.
+>
+> Bei den idempotenten HTTP-Methoden aus Playground 4, etwa `PUT` und `DELETE`, bleibt der beabsichtigte Effekt auf den Serverzustand bei Wiederholungen gleich. `POST` erreicht das hier für denselben Benutzer und Schlüssel. Die At-least-once-Verarbeitung aus Task 4 kann einen Moderationsjob ebenfalls erneut ausführen. Der Handler setzt `hidden_at` nur, solange der Wert `NULL` ist. Eine Wiederholung lässt den bereits gesetzten Zeitstempel bestehen.
 
 ---
 

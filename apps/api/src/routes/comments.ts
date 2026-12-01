@@ -15,6 +15,7 @@ import type {
   Repositories,
 } from '../repositories/types.js';
 import type { AuthUser } from '../schemas/auth.js';
+import { commentFingerprint } from '../services/comment-idempotency.js';
 import { createCommentEventBus } from '../services/comment-events.js';
 import { createReportService } from '../services/reports.js';
 import { requireSessionUser } from '../services/session.js';
@@ -158,12 +159,19 @@ export const commentRoutes: FastifyPluginAsync<
       schema: {
         tags: ['comments'],
         summary: 'Create a comment (201 with Location header)',
+        headers: {
+          type: 'object',
+          properties: {
+            'idempotency-key': { type: 'string', minLength: 1, maxLength: 255 },
+          },
+        },
         body: createCommentBody,
         response: {
           201: refs.comment,
           400: refs.problem,
           401: refs.problem,
           404: refs.problem,
+          422: refs.problem,
         },
       },
     },
@@ -173,24 +181,51 @@ export const commentRoutes: FastifyPluginAsync<
         request.headers.cookie,
         sessionSecret
       );
-      // Validate the body before the (slower) bear lookup.
-      parseOrThrow(BearId, request.params.id, '/id');
-      const body = parseOrThrow(CreateCommentSchema, request.body);
-      const comment = await comments.create(
-        await requireBear(bears, request.params.id),
-        body,
-        user.id
-      );
+      const bearId = parseOrThrow(BearId, request.params.id, '/id');
+      const key = request.headers['idempotency-key'];
+      if (
+        key !== undefined &&
+        (typeof key !== 'string' || key.trim() === '' || key.length > 255)
+      ) {
+        throw new HttpError(
+          400,
+          'Bad Request',
+          'Idempotency-Key must be a non-empty string of at most 255 characters.'
+        );
+      }
+      const idempotency =
+        key === undefined
+          ? undefined
+          : {
+              key,
+              fingerprint: commentFingerprint(bearId, request.body),
+            };
+      let response =
+        idempotency === undefined
+          ? undefined
+          : await comments.findReplay(user.id, idempotency);
 
-      events.publish(comment.bearId, {
-        type: 'comment.created',
-        data: comment,
-      });
+      if (response === undefined) {
+        const body = parseOrThrow(CreateCommentSchema, request.body);
+        const result = await comments.create(
+          await requireBear(bears, bearId),
+          body,
+          user.id,
+          idempotency
+        );
+        response = result.response;
+        if (result.created) {
+          events.publish(bearId, {
+            type: 'comment.created',
+            data: response.body,
+          });
+        }
+      }
 
       return await reply
-        .code(201)
-        .header('Location', `/api/comments/${comment.id}`)
-        .send(comment);
+        .code(response.status)
+        .header('Location', response.location)
+        .send(response.body);
     }
   );
 

@@ -13,6 +13,17 @@ export interface BearRepository {
   findById: (id: string) => Promise<Bear | undefined>;
 }
 
+export interface CommentRequest {
+  key: string;
+  fingerprint: string;
+}
+
+export interface CreatedCommentResponse {
+  status: 201;
+  location: string;
+  body: Comment;
+}
+
 export interface CommentRepository {
   listByBear: (
     bearId: string,
@@ -21,8 +32,13 @@ export interface CommentRepository {
   create: (
     bearId: string,
     input: CreateComment,
-    authorId: string
-  ) => Promise<Comment>;
+    authorId: string,
+    request?: CommentRequest
+  ) => Promise<{ response: CreatedCommentResponse; created: boolean }>;
+  findReplay: (
+    authorId: string,
+    request: CommentRequest
+  ) => Promise<CreatedCommentResponse | undefined>;
   findById: (id: string) => Promise<Comment | undefined>;
   // Only for the naive report version
   saveReports: (

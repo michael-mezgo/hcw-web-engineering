@@ -10,12 +10,25 @@ import {
 } from 'drizzle-orm';
 
 import type { Database } from '../db.js';
-import { bears, comments, jobs, sessions, users } from '../schema.js';
+import {
+  bears,
+  commentRequests,
+  comments,
+  jobs,
+  sessions,
+  users,
+} from '../schema.js';
 import { type Comment, toCommentPage } from '../schemas/comment.js';
+import {
+  createdCommentResponse,
+  replayComment,
+} from '../services/comment-idempotency.js';
 import { MODERATE_COMMENT_JOB } from '../services/jobs.js';
 import type {
   BearRepository,
   CommentRepository,
+  CommentRequest,
+  CreatedCommentResponse,
   HealthCheck,
   UserRepository,
 } from './types.js';
@@ -48,6 +61,21 @@ const toComment = (row: typeof comments.$inferSelect): Comment => ({
   hiddenAt: row.hiddenAt?.toISOString() ?? null,
 });
 
+async function findCommentReplay(
+  db: Pick<Database, 'select'>,
+  userId: string,
+  { key, fingerprint }: CommentRequest
+): Promise<CreatedCommentResponse | undefined> {
+  const [stored] = await db
+    .select()
+    .from(commentRequests)
+    .where(
+      and(eq(commentRequests.userId, userId), eq(commentRequests.key, key))
+    );
+
+  return replayComment(stored, fingerprint);
+}
+
 export const createDrizzleCommentRepository = (
   db: Database
 ): CommentRepository => ({
@@ -70,8 +98,21 @@ export const createDrizzleCommentRepository = (
     return toCommentPage(rows.map(toComment), limit);
   },
 
-  create: async (bearId, input, authorId) =>
+  findReplay: async (authorId, request) =>
+    await findCommentReplay(db, authorId, request),
+
+  create: async (bearId, input, authorId, request) =>
     await db.transaction(async (tx) => {
+      if (request !== undefined) {
+        // Serialize this user and key until the comment and response commit.
+        const scope = JSON.stringify([authorId, request.key]);
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${scope}, 0))`
+        );
+        const response = await findCommentReplay(tx, authorId, request);
+        if (response !== undefined) return { response, created: false };
+      }
+
       const [row] = await tx
         .insert(comments)
         .values({ bearId, ...input, authorId })
@@ -82,7 +123,16 @@ export const createDrizzleCommentRepository = (
         payload: { commentId: row.id },
       });
 
-      return toComment(row);
+      const response = createdCommentResponse(toComment(row));
+      if (request !== undefined) {
+        await tx.insert(commentRequests).values({
+          userId: authorId,
+          ...request,
+          response,
+        });
+      }
+
+      return { response, created: true };
     }),
 
   findById: async (id) => {

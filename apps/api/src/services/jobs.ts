@@ -10,12 +10,30 @@ const ModerationPayload = z.object({ commentId: CommentId });
 const BLOCKED_WORDS = /\b(spam|scam)\b/i;
 const MAX_ATTEMPTS = 3;
 
-interface ClaimedJob {
+interface ClaimedJob extends Record<string, unknown> {
   id: string;
   type: string;
   payload: unknown;
   attempts: number;
   lease: string;
+}
+
+export async function moderateComment(
+  db: Pick<Database, 'select' | 'update'>,
+  payload: unknown
+): Promise<void> {
+  const { commentId } = ModerationPayload.parse(payload);
+  const [comment] = await db
+    .select({ text: comments.text })
+    .from(comments)
+    .where(eq(comments.id, commentId));
+  if (comment === undefined || !BLOCKED_WORDS.test(comment.text)) return;
+
+  // Only the first moderation can set the timestamp, even with concurrent runs.
+  await db
+    .update(comments)
+    .set({ hiddenAt: sql`now()` })
+    .where(and(eq(comments.id, commentId), isNull(comments.hiddenAt)));
 }
 
 export async function processNextJob(db: Database): Promise<boolean> {
@@ -60,17 +78,7 @@ export async function processNextJob(db: Database): Promise<boolean> {
           throw new Error(`Unknown job type: ${job.type}`);
         }
 
-        const { commentId } = ModerationPayload.parse(job.payload);
-        const [comment] = await handlerTx
-          .select({ text: comments.text })
-          .from(comments)
-          .where(eq(comments.id, commentId));
-        if (comment === undefined || !BLOCKED_WORDS.test(comment.text)) return;
-
-        await handlerTx
-          .update(comments)
-          .set({ hiddenAt: sql`now()` })
-          .where(and(eq(comments.id, commentId), isNull(comments.hiddenAt)));
+        await moderateComment(handlerTx, job.payload);
       });
     } catch (error) {
       const attempts = job.attempts + 1;
